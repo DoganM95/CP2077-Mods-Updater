@@ -1,0 +1,6 @@
+# Only the code of the two versions goes into the build
+*
+!go/*.go
+!go/go.mod
+!go/go.sum
+!node/updater.js

@@ -1,0 +1,6 @@
+# Update pull requests run the test suite against both images. 7-Zip is pinned in the Dockerfile and updated by hand
+version: 2
+updates:
+    - { package-ecosystem: gomod, directory: /go, schedule: { interval: monthly } }
+    - { package-ecosystem: docker, directory: /, schedule: { interval: monthly } }
+    - { package-ecosystem: github-actions, directory: /, schedule: { interval: monthly } }
