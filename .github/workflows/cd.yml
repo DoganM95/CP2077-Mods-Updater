@@ -42,7 +42,7 @@ jobs:
                   done
 
             - name: Test both images
-              run: node --test test/
+              run: node --test test/updater.test.js
 
             - name: Scan for vulnerabilities
               run: |

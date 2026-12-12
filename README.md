@@ -117,5 +117,5 @@ Your settings and the state folder keep working. Worth changing:
 ```shell
 docker build --target go -t cpmu:go .
 docker build --target node -t cpmu:node .
-node --test test/
+node --test test/updater.test.js
 ```

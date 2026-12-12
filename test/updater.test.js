@@ -2,7 +2,7 @@
 // same files, the same exit code and the same log. Needs Docker and Node, no packages.
 //
 //   docker build --target go -t cpmu:go . && docker build --target node -t cpmu:node .
-//   node --test test/            (other images: IMAGES="a b" node --test test/)
+//   node --test test/updater.test.js            (other images: IMAGES="a b" node --test test/updater.test.js)
 const assert = require("node:assert/strict");
 const { execFile, execFileSync, spawn } = require("node:child_process");
 const { createHash } = require("node:crypto");
