@@ -3,7 +3,7 @@
 #   docker build --target node -t mods-updater:node .
 
 # ── Shared: the official 7-Zip (one static file; unlike Alpine's package it can read rar), certificates, folders ──
-FROM alpine:3.24 AS base
+FROM alpine:3.25 AS base
 ARG SEVEN_ZIP=26.06
 ARG SEVEN_ZIP_SHA256=2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e
 RUN apk add --no-cache xz ca-certificates-bundle \
