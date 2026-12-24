@@ -108,8 +108,9 @@ async function get(url, headers, limit) {
     throw new Failure(`HTTP ${res.status}`);
 }
 
-async function latestRelease(repo) {
-    const url = `${API}/repos/${repo}/releases/latest`;
+/** GET from GitHub's API, with the token as long as it works */
+async function github(address) {
+    const url = `${API}/${address}`;
     const accept = { Accept: "application/vnd.github+json" };
     const ask = (used) => retry(async () => (await get(url, used ? { ...accept, Authorization: `Bearer ${used}` } : accept, MINUTE)).json());
     const used = token;
@@ -122,6 +123,16 @@ async function latestRelease(repo) {
         token = "";
         return ask("");
     }
+}
+
+/** The newest release. If it has no file for the pattern, the newest one that has: that is how a pattern pins a version */
+async function findRelease(mod) {
+    const latest = await github(`repos/${mod.repo}/releases/latest`);
+    const fits = (release) => (release.assets ?? []).some((a) => mod.asset.test(a.name));
+    if (fits(latest)) return latest;
+    const all = await github(`repos/${mod.repo}/releases?per_page=100`);
+    const older = all.find((r) => !r.draft && !r.prerelease && fits(r));
+    return older ? { ...older, newest: latest.tag_name } : latest;
 }
 
 /** The release files to install: those matching the mod's pattern, without debug symbols when there are others */
@@ -314,6 +325,7 @@ async function updateMod(mod, work, checked) {
     const release = await checked;
     const version = release.tag_name.trim().replace(/^v/i, "");
     const assets = pickAssets(mod, release);
+    if (release.newest) log(`${mod.repo}: no file of the newest release ${release.newest} matches, using ${release.tag_name}`);
     const name = mod.repo.replace("/", "_");
     const details = [mod.sub, ...assets.map((a) => `${a.name} ${a.digest ?? a.size}`)].join("\n");
     if (upToDate(name, version, details)) return log(`Up to date: ${mod.repo} ${version}`);
@@ -360,7 +372,7 @@ async function installLocal({ name, sub }, work) {
 
 async function runRound(mods) {
     // Ask GitHub about all mods at once, then install one after the other in the order of the list
-    const checks = mods.map((mod) => latestRelease(mod.repo));
+    const checks = mods.map((mod) => findRelease(mod));
     for (const check of checks) check.catch(() => {}); // handled below, when its turn comes
     let ok = true;
     for (const [i, mod] of mods.entries()) {

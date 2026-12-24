@@ -189,8 +189,11 @@ type asset struct {
 }
 
 type release struct {
-	Tag    string  `json:"tag_name"`
-	Assets []asset `json:"assets"`
+	Tag        string  `json:"tag_name"`
+	Draft      bool    `json:"draft"`
+	Prerelease bool    `json:"prerelease"`
+	Assets     []asset `json:"assets"`
+	newest     string  // set when this is an older release: the newest one's tag
 }
 
 func wait(d time.Duration) {
@@ -242,27 +245,25 @@ func get(url string, headers map[string]string, limit time.Duration, read func(i
 	return fail("HTTP %d", res.StatusCode)
 }
 
-func latestRelease(repo string) (release, error) {
-	ask := func(used string) (release, error) {
+// github: GET from GitHub's API into answer, with the token as long as it works
+func github(address string, answer any) error {
+	ask := func(used string) error {
 		headers := map[string]string{"Accept": "application/vnd.github+json"}
 		if used != "" {
 			headers["Authorization"] = "Bearer " + used
 		}
-		var r release
-		err := retry(func() error {
-			return get(api+"/repos/"+repo+"/releases/latest", headers, time.Minute, func(body io.Reader) error {
-				r = release{}
-				return json.NewDecoder(body).Decode(&r)
+		return retry(func() error {
+			return get(api+"/"+address, headers, time.Minute, func(body io.Reader) error {
+				return json.NewDecoder(body).Decode(answer)
 			})
 		})
-		return r, err
 	}
 	tokenLock.Lock()
 	used := token
 	tokenLock.Unlock()
-	r, err := ask(used)
+	err := ask(used)
 	if err == nil || used == "" || reason(err) != "HTTP 401" {
-		return r, err
+		return err
 	}
 	// An expired token must not stop the updates: public releases work without one
 	tokenLock.Lock()
@@ -272,6 +273,36 @@ func latestRelease(repo string) (release, error) {
 	token = ""
 	tokenLock.Unlock()
 	return ask("")
+}
+
+// findRelease: the newest release. If it has no file for the pattern, the newest one that has: that is how a pattern pins a version
+func findRelease(m mod) (release, error) {
+	var latest release
+	if err := github("repos/"+m.repo+"/releases/latest", &latest); err != nil {
+		return release{}, err
+	}
+	fits := func(r release) bool {
+		for _, a := range r.Assets {
+			if matches(m.asset, a.Name) {
+				return true
+			}
+		}
+		return false
+	}
+	if fits(latest) {
+		return latest, nil
+	}
+	var all []release
+	if err := github("repos/"+m.repo+"/releases?per_page=100", &all); err != nil {
+		return release{}, err
+	}
+	for _, r := range all {
+		if !r.Draft && !r.Prerelease && fits(r) {
+			r.newest = latest.Tag
+			return r, nil
+		}
+	}
+	return latest, nil
 }
 
 // pickAssets: the release files to install, those matching the mod's pattern, without debug symbols when there are others
@@ -589,6 +620,9 @@ func updateMod(m mod, workDir string, checked <-chan check) error {
 	if err != nil {
 		return err
 	}
+	if c.release.newest != "" {
+		log("%s: no file of the newest release %s matches, using %s", m.repo, c.release.newest, c.release.Tag)
+	}
 	name := strings.Replace(m.repo, "/", "_", 1)
 	details := m.sub
 	for _, a := range assets {
@@ -706,7 +740,7 @@ func runRound(mods []mod) bool {
 	for i, m := range mods {
 		checks[i] = make(chan check, 1)
 		go func() {
-			r, err := latestRelease(m.repo)
+			r, err := findRelease(m)
 			checks[i] <- check{r, err}
 		}()
 	}

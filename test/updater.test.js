@@ -25,21 +25,23 @@ let server, base, releases, requests;
 before(async () => {
     server = http.createServer((req, res) => {
         requests.push({ url: req.url, auth: req.headers.authorization });
-        const repo = /^\/repos\/(.+)\/releases\/latest$/.exec(req.url)?.[1];
+        const [, repo, list] = /^\/repos\/(.+)\/releases(?:\/latest|(\?per_page=100))$/.exec(req.url) ?? [];
         const [, owner, name, file] = /^\/dl\/([^/]+)\/([^/]+)\/(.+)$/.exec(req.url) ?? [];
         const release = releases[repo ?? `${owner}/${name}`];
         if (release?.badToken && req.headers.authorization) return res.writeHead(401).end("{}");
         if (release?.limited) return res.writeHead(403, { "x-ratelimit-remaining": "0" }).end("{}");
         if (release?.errors > 0) return release.errors--, res.writeHead(502).end();
         if (!release) return res.writeHead(404).end("{}");
-        if (file) return res.end(release.served?.[decodeURIComponent(file)] ?? release.files[decodeURIComponent(file)]);
-        const assets = Object.entries(release.files).map(([n, data]) => ({
+        const every = [release, ...(release.older ?? [])];
+        if (file) return res.end(release.served?.[decodeURIComponent(file)] ?? every.map((r) => r.files[decodeURIComponent(file)]).find(Boolean));
+        const assets = (files) => Object.entries(files).map(([n, data]) => ({
             name: n,
             size: data.length,
             digest: release.digest === null ? null : "sha256:" + createHash("sha256").update(data).digest("hex"),
             browser_download_url: `${base}/dl/${repo}/${encodeURIComponent(n)}`,
         }));
-        res.end(JSON.stringify({ tag_name: release.tag, zipball_url: `${base}/source`, assets }));
+        const answers = every.map((r) => ({ tag_name: r.tag, draft: false, prerelease: !!r.prerelease, zipball_url: `${base}/source`, assets: assets(r.files) }));
+        res.end(JSON.stringify(list ? answers : answers[0]));
     });
     await new Promise((ready) => server.listen(0, "0.0.0.0", ready));
     base = `http://host.docker.internal:${server.address().port}`;
@@ -150,6 +152,28 @@ scenario("updates to a new release, and a record of an older updater version cou
         assert.equal(r.code, 0);
         assert.deepEqual(files.game, { "one.txt": "1.1", "c.dll": "own build" });
         assert.equal(state(files, "a_one"), "1.1");
+    },
+});
+
+scenario("a pattern can pin an older version, but never picks a preview", {
+    releases: {
+        "a/pinned": {
+            tag: "v1.0.5", files: { "tool-v1.0.5-windows.zip": zip({ "t.txt": "1.0.5" }) },
+            older: [
+                { tag: "v0.5.32-preview", prerelease: true, files: { "tool-v0.5.32-windows.zip.zip": zip({ "t.txt": "p" }), "tool-v0.5.32-windows-p.zip": zip({ "t.txt": "preview" }) } },
+                { tag: "v0.5.32", files: { "tool-v0.5.32-macos.zip": zip({ "t.txt": "mac" }), "tool-v0.5.32-windows.zip": zip({ "t.txt": "0.5.32" }) } },
+                { tag: "v0.5.31", files: { "tool-v0.5.31-windows.zip": zip({ "t.txt": "0.5.31" }) } },
+            ],
+        },
+    },
+    env: { MODS: "a/pinned,.,tool-v0\\.5\\.\\d+-windows.*\\.zip$" },
+    runs: 2,
+    check([first, second], files) {
+        assert.equal(first.code, 0);
+        assert.deepEqual(files.game, { "t.txt": "0.5.32" });
+        assert.equal(state(files, "a_pinned"), "0.5.32");
+        assert.match(first.log, /a\/pinned: no file of the newest release v1\.0\.5 matches, using v0\.5\.32\nDownloading tool-v0\.5\.32-windows\.zip\nINSTALLED a\/pinned 0\.5\.32 /);
+        assert.match(second.log, /using v0\.5\.32\nUp to date: a\/pinned 0\.5\.32\nDone/);
     },
 });
 
