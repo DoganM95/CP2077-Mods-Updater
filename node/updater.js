@@ -150,8 +150,8 @@ function pickAssets(mod, release) {
 /** Streams a release file to disk and checks it against the size and SHA-256 GitHub lists for it */
 async function download(asset, target) {
     if (!asset.browser_download_url.startsWith("https://") && !asset.browser_download_url.startsWith(API)) throw new Failure(`${asset.name} has no https address`);
-    await retry(async () => {
-        const res = await get(asset.browser_download_url, {}, 15 * MINUTE); // no token: it is only for the API
+    const save = (url, headers) => retry(async () => {
+        const res = await get(url, headers, 15 * MINUTE);
         const hash = createHash("sha256");
         let size = 0;
         const check = new Transform({
@@ -165,6 +165,13 @@ async function download(asset, target) {
         if (size !== asset.size) throw new Error("incomplete download");
         if (asset.digest?.startsWith("sha256:") && asset.digest !== `sha256:${hash.digest("hex")}`) throw new Failure(`${asset.name} does not match its SHA-256 checksum`);
     });
+    try {
+        await save(asset.browser_download_url, {}); // no token: it is only for the API
+    } catch (err) {
+        // Files of a private repository are only there for the API. It forwards to a storage server, which never gets the token
+        if (reason(err) !== "HTTP 404" || !token || !asset.url?.startsWith(`${API}/`)) throw err;
+        await save(asset.url, { Accept: "application/octet-stream", Authorization: `Bearer ${token}` });
+    }
 }
 
 // ── Installing ──────────────────────────────────────────────────────────────────────────────────────

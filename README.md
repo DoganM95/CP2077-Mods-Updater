@@ -28,6 +28,8 @@ Both do exactly the same: every change runs through one test suite that compares
    - **folder**: where to unpack it, relative to the game folder. `.` is the game folder itself, which is right for most mods.
    - **pattern**: a JavaScript regular expression for the release file. Without one, every archive of the release is installed. Debug symbols (`-pdb`, `-symbols`) are skipped. If the newest release has no matching file, the newest older release with one is used (previews don't count). So a pattern can keep a mod on one version, e.g. `^redscript-v0\.5\.32-windows\.zip$`.
 
+   Private repositories work too, with a `GITHUB_TOKEN` that may read them: a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repository with "Contents: Read-only".
+
 2. Optional: create a [classic GitHub token](https://github.com/settings/tokens) without any permissions. It raises GitHub's limit from 60 to 5000 requests per hour, which matters with many mods or a short interval.
 
 Try it on an empty folder first, e.g. `C:\Test`, to see what gets installed.

@@ -17,7 +17,7 @@ const { rar, tgz, zip } = require("./archives");
 const IMAGES = (process.env.IMAGES || "cpmu:go cpmu:node").split(" ");
 const FOLDERS = ["game", "state", "zips"];
 // The way the README recommends to run it: nothing writable but the mounted folders and /tmp
-const HARDENED = ["--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--add-host", "host.docker.internal:host-gateway"];
+const HARDENED = ["--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--add-host", "host.docker.internal:host-gateway", "--add-host", "storage.test:host-gateway"];
 
 // ── A small stand-in for GitHub ─────────────────────────────────────────────────────────────────────
 let server, base, releases, requests;
@@ -27,7 +27,16 @@ before(async () => {
         requests.push({ url: req.url, auth: req.headers.authorization });
         const [, repo, list] = /^\/repos\/(.+)\/releases(?:\/latest|(\?per_page=100))$/.exec(req.url) ?? [];
         const [, owner, name, file] = /^\/dl\/([^/]+)\/([^/]+)\/(.+)$/.exec(req.url) ?? [];
-        const release = releases[repo ?? `${owner}/${name}`];
+        const [, privateRepo, privateFile] = /^\/repos\/(.+)\/releases\/assets\/(.+)$/.exec(req.url) ?? [];
+        const release = releases[repo ?? privateRepo ?? `${owner}/${name}`];
+        if (release?.private && req.headers.authorization !== "Bearer secret") return res.writeHead(404).end("{}");
+        if (privateFile) {
+            if (req.headers.accept !== "application/octet-stream") return res.end("{}");
+            // Another host name, like GitHub's storage server: the token must not follow
+            return res.writeHead(302, { location: `${base.replace("host.docker.internal", "storage.test")}/signed/${privateRepo}/${privateFile}` }).end();
+        }
+        const [, signedRepo, signedFile] = /^\/signed\/(.+)\/([^/]+)$/.exec(req.url) ?? [];
+        if (signedFile) return res.end(releases[signedRepo].files[decodeURIComponent(signedFile)]);
         if (release?.badToken && req.headers.authorization) return res.writeHead(401).end("{}");
         if (release?.limited) return res.writeHead(403, { "x-ratelimit-remaining": "0" }).end("{}");
         if (release?.errors > 0) return release.errors--, res.writeHead(502).end();
@@ -38,6 +47,7 @@ before(async () => {
             name: n,
             size: data.length,
             digest: release.digest === null ? null : "sha256:" + createHash("sha256").update(data).digest("hex"),
+            url: `${base}/repos/${repo}/releases/assets/${encodeURIComponent(n)}`,
             browser_download_url: `${base}/dl/${repo}/${encodeURIComponent(n)}`,
         }));
         const answers = every.map((r) => ({ tag_name: r.tag, draft: false, prerelease: !!r.prerelease, zipball_url: `${base}/source`, assets: assets(r.files) }));
@@ -174,6 +184,30 @@ scenario("a pattern can pin an older version, but never picks a preview", {
         assert.equal(state(files, "a_pinned"), "0.5.32");
         assert.match(first.log, /a\/pinned: no file of the newest release v1\.0\.5 matches, using v0\.5\.32\nDownloading tool-v0\.5\.32-windows\.zip\nINSTALLED a\/pinned 0\.5\.32 /);
         assert.match(second.log, /using v0\.5\.32\nUp to date: a\/pinned 0\.5\.32\nDone/);
+    },
+});
+
+const menu = { "a/private": { private: true, tag: "v1.1.0", files: { "Menu-1.1.0.zip": zip({ "mods/Menu/init.lua": "1.1.0" }) } } };
+scenario("a private repository works with a token that may read it, and the token stays with the API", {
+    releases: menu,
+    env: { MODS: "a/private,.,^Menu-.*\\.zip$", GITHUB_TOKEN: "secret" },
+    setup: (root) => put(root, { "game/mods/Menu/init.lua": "1.0.0", "game/mods/Menu/settings.json": "mine" }),
+    check([r], files) {
+        assert.equal(r.code, 0);
+        assert.equal(files.game["mods/Menu/init.lua"], "1.1.0");
+        assert.equal(files.game["mods/Menu/settings.json"], "mine");
+        assert.ok(r.requests.some((q) => q.url.startsWith("/signed/")));
+        for (const q of r.requests) assert.equal(q.auth, q.url.startsWith("/repos/") ? "Bearer secret" : undefined);
+    },
+});
+
+scenario("a private repository without a token fails and changes nothing", {
+    releases: menu,
+    env: { MODS: "a/private,." },
+    check([r], files) {
+        assert.equal(r.code, 1);
+        assert.match(r.log, /FAILED a\/private: HTTP 404/);
+        assert.deepEqual(files.game, {});
     },
 });
 

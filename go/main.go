@@ -186,6 +186,7 @@ type asset struct {
 	Size   int64  `json:"size"`
 	Digest string `json:"digest"`
 	URL    string `json:"browser_download_url"`
+	APIURL string `json:"url"`
 }
 
 type release struct {
@@ -342,30 +343,41 @@ func download(a asset, target string) error {
 	if !strings.HasPrefix(a.URL, "https://") && !strings.HasPrefix(a.URL, api) {
 		return fail("%s has no https address", a.Name)
 	}
-	return retry(func() error {
-		return get(a.URL, nil, 15*time.Minute, func(body io.Reader) error { // no token: it is only for the API
-			file, err := os.Create(target)
-			if err != nil {
-				return err
-			}
-			defer file.Close()
-			hash := sha256.New()
-			size, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(body, a.Size+1))
-			if err != nil {
-				return err
-			}
-			if size > a.Size {
-				return errors.New("more data than announced")
-			}
-			if size != a.Size {
-				return errors.New("incomplete download")
-			}
-			if strings.HasPrefix(a.Digest, "sha256:") && a.Digest != "sha256:"+hex.EncodeToString(hash.Sum(nil)) {
-				return fail("%s does not match its SHA-256 checksum", a.Name)
-			}
-			return file.Close()
+	save := func(url string, headers map[string]string) error {
+		return retry(func() error {
+			return get(url, headers, 15*time.Minute, func(body io.Reader) error {
+				file, err := os.Create(target)
+				if err != nil {
+					return err
+				}
+				defer file.Close()
+				hash := sha256.New()
+				size, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(body, a.Size+1))
+				if err != nil {
+					return err
+				}
+				if size > a.Size {
+					return errors.New("more data than announced")
+				}
+				if size != a.Size {
+					return errors.New("incomplete download")
+				}
+				if strings.HasPrefix(a.Digest, "sha256:") && a.Digest != "sha256:"+hex.EncodeToString(hash.Sum(nil)) {
+					return fail("%s does not match its SHA-256 checksum", a.Name)
+				}
+				return file.Close()
+			})
 		})
-	})
+	}
+	err := save(a.URL, nil) // no token: it is only for the API
+	tokenLock.Lock()
+	used := token
+	tokenLock.Unlock()
+	// Files of a private repository are only there for the API. It forwards to a storage server, which never gets the token
+	if err == nil || reason(err) != "HTTP 404" || used == "" || !strings.HasPrefix(a.APIURL, api+"/") {
+		return err
+	}
+	return save(a.APIURL, map[string]string{"Accept": "application/octet-stream", "Authorization": "Bearer " + used})
 }
 
 // ── Installing ──────────────────────────────────────────────────────────────────────────────────────
